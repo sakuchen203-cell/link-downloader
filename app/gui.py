@@ -315,6 +315,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.hotkey = GlobalHotkey(QApplication.instance(), self)
         self.hotkey.activated.connect(self._hotkey_parse)
         self._apply_hotkey(silent=True)
+        # 「分析用」子文件夹：为了分析而下载的视频满 7 天自动删除（本 Fork 加的，见 analysis_cleanup.py）
+        from . import analysis_cleanup
+        analysis_cleanup.start(lambda: self.settings.download_dir)
         self._app_checked = self._core_checked = 0.0     # 上次检查软件 / 解析内核新版本的时间
         if self.settings.check_core_update:
             QTimer.singleShot(8000, self._check_core_update)

@@ -28,6 +28,11 @@ brew install uv ffmpeg go
 - 没有：全局快捷键、自绘标题栏、软件内自动更新（日志里「快捷键注册失败」是正常的）。
 - Telegram：自己编译的版本没有内置 API 凭据，要到 https://my.telegram.org/apps 申请 `api_id` / `api_hash`，在 Telegram 登录窗口的「API 凭据」里填。
 
+## 「分析用」文件夹自动清理
+
+下载文件夹里的 `分析用` 子文件夹（默认 `~/Downloads/链接解析下载器/分析用`）只放为了让 AI 分析而下载的视频：
+放进来满 7 天**永久删除**（软件启动时一次，开着时每 6 小时一次）。自己想留的视频不要放在这里。见 `app/analysis_cleanup.py`。
+
 ## 更新到上游新版本
 
 ```
