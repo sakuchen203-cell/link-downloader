@@ -87,9 +87,10 @@ def magnet_links(text):
 
 def engine_path():
     """打包版在 _internal 里；源码运行时在 pan/bin（用 编译网盘引擎.bat 生成）。"""
+    name = 'pan-engine' if sys.platform == 'darwin' else 'pan-engine.exe'
     if getattr(sys, 'frozen', False):
-        return os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(sys.executable)), 'pan-engine.exe')
-    return os.path.join(ROOT, 'pan', 'bin', 'pan-engine.exe')
+        return os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(sys.executable)), name)
+    return os.path.join(ROOT, 'pan', 'bin', name)
 
 
 def migrate_pandl_accounts():
@@ -191,9 +192,14 @@ class Engine(QObject):
         try:
             migrate_pandl_accounts()
             os.makedirs(DATA_DIR, exist_ok=True)
+            env = None
+            if sys.platform == 'darwin':
+                # Mac：引擎自己没有系统加密，网盘账号用钥匙串里的密钥加密（和安卓版一样由外壳传进去，引擎读完就清掉）
+                from . import macos_compat
+                env = dict(os.environ, PAN_ENGINE_KEY=macos_compat.pan_engine_key())
             self.proc = subprocess.Popen(
                 [exe, '-data', DATA_DIR, '-download', download_dir, '-app-version', APP_VERSION],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except OSError as e:
             self._fail(f'网盘解析组件启动失败：{e}')

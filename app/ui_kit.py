@@ -16,7 +16,10 @@ COLUMN = 860        # 中间内容列的最大宽度
 
 def reveal_in_explorer(path):
     if path and os.path.exists(path):
-        subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
+        if sys.platform == 'darwin':
+            subprocess.Popen(['open', '-R', path])      # Mac：在访达里选中
+        else:
+            subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
     elif path and os.path.isdir(os.path.dirname(path)):
         os.startfile(os.path.dirname(path))
 

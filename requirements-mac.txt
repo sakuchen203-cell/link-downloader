@@ -1,0 +1,3 @@
+# Mac 版依赖：先装 requirements.txt，再加上这些
+-r requirements.txt
+keyring==25.7.0           # 把登录信息的加密密钥存进钥匙串

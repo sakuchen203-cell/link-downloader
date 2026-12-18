@@ -150,6 +150,9 @@ def stay_awake():
     自己睡着（屏幕照常会关）；没有数据在传了就不再叫，该睡还是会睡。"""
     if os.name == 'nt':
         ctypes.windll.kernel32.SetThreadExecutionState(1)        # ES_SYSTEM_REQUIRED
+    elif sys.platform == 'darwin':
+        from . import macos_compat
+        macos_compat.stay_awake()
 
 
 @contextmanager

@@ -22,6 +22,7 @@ import http.client
 import json
 import os
 import re
+import sys
 import ssl
 import time
 import urllib.error
@@ -149,6 +150,9 @@ def _opener(proxy=''):
 
 def check(platform, current=APP_VERSION, timeout=10, proxy=''):
     """联网检查。有新版返回 dict（见 parse_release），没有返回 None；网络错误会抛异常，调用方自己决定要不要提示。"""
+    if sys.platform == 'darwin':
+        # Mac 版是自己从源码改的，上游只发 Windows / 安卓安装包：不提示下载（更新方法见 README-Mac.md）
+        return None
     req = urllib.request.Request(_API, headers={'User-Agent': 'LinkDownloader-update-check',
                                                 'Accept': 'application/vnd.github+json'})
     with _opener(proxy).open(req, timeout=timeout) as r:

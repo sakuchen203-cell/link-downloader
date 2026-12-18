@@ -102,7 +102,7 @@ STATUS_ROLE = {'running': 'brand', 'merging': 'info', 'done': 'ok', 'exists': 'o
 # Claude 的「周一快乐，Moyer」就是中文黑体 + 英文衬线。
 SERIF = 'VDSerif'
 LATIN = 'VDSans'
-SANS = 'Microsoft YaHei UI'
+SANS = 'PingFang SC' if sys.platform == 'darwin' else 'Microsoft YaHei UI'     # Mac 用系统自带的苹方
 
 # 字体设置（设置 → 字体）：整体字号、侧边栏字号（在整体的基础上再调）、自选字体。启动时由 set_font_prefs 设好，改了要重启。
 FONT = {'scale': 1.0, 'side': 1.0, 'latin': '', 'cjk': '', 'serif': ''}

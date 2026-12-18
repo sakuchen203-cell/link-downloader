@@ -53,7 +53,13 @@ def parse_xml(data):
     return items
 
 
-def to_ass(items, width=1920, height=1080, font='Microsoft YaHei', base_size=None, area=AREA):
+def _default_font():
+    import sys
+    return 'PingFang SC' if sys.platform == 'darwin' else 'Microsoft YaHei'
+
+
+def to_ass(items, width=1920, height=1080, font=None, base_size=None, area=AREA):
+    font = font or _default_font()
     width, height = int(width or 1920), int(height or 1080)
     base = base_size or _base_size(width, height)
     alpha = f'{round((1 - OPACITY) * 255):02X}'
@@ -204,6 +210,7 @@ def canvas_size(width, height):
 # 把弹幕按 60/120 帧直接画进视频，任何播放器里都和网页版一样顺滑。
 
 import os            # noqa: E402
+import sys           # noqa: E402
 import shutil        # noqa: E402
 import subprocess    # noqa: E402
 
@@ -257,13 +264,13 @@ def burn(ffmpeg, video, ass_file, out_path, fps=60, duration=None, on_progress=N
         # ass 滤镜对路径里的盘符冒号、方括号等很敏感：复制成简单文件名，并在临时目录里运行
         shutil.copyfile(ass_file, files.reserve('dm.ass'))
         tmp_out = files.reserve('out.mp4')
-        has_cover = _has_cover(os.path.join(os.path.dirname(ffmpeg), 'ffprobe.exe'), os.path.abspath(video))
+        has_cover = _has_cover(os.path.join(os.path.dirname(ffmpeg), ('ffprobe' if sys.platform == 'darwin' else 'ffprobe.exe')), os.path.abspath(video))
         # 弹幕只画到主画面上；原视频里嵌的封面（attached_pic）原样带过去，资源管理器里照样显示封面
         maps = ['-map', '0:v:0', '-map', '0:a?'] + (
             ['-map', '0:v:1', '-c:v:1', 'copy', '-disposition:v:1', 'attached_pic'] if has_cover else [])
         cmd = [ffmpeg, '-hide_banner', '-v', 'error', '-y', '-i', os.path.abspath(video), *maps,
                '-filter:v:0', f'fps={fps},ass=dm.ass',
-               *_encoder_args(os.path.join(os.path.dirname(ffmpeg), 'ffprobe.exe'), os.path.abspath(video), fps),
+               *_encoder_args(os.path.join(os.path.dirname(ffmpeg), ('ffprobe' if sys.platform == 'darwin' else 'ffprobe.exe')), os.path.abspath(video), fps),
                '-c:a', 'copy', '-movflags', '+faststart']
         from .ffmpeg_runner import run_ffmpeg
         run_ffmpeg(cmd, cwd=work, should_stop=should_stop, render_path=tmp_out, duration=duration,

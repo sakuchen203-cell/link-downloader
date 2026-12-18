@@ -6,6 +6,7 @@ QQ、微信里太大的 GIF 别人看到的只是一张静图，所以默认压�
 """
 import json
 import os
+import sys
 import subprocess
 from . import render_files
 
@@ -51,7 +52,7 @@ def note(w, h, fps, gw, gh, gif_fps):
 
 
 def _probe(ffmpeg, src):
-    out = subprocess.run([os.path.join(os.path.dirname(ffmpeg), 'ffprobe.exe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+    out = subprocess.run([os.path.join(os.path.dirname(ffmpeg), ('ffprobe' if sys.platform == 'darwin' else 'ffprobe.exe')), '-v', 'error', '-select_streams', 'v:0', '-show_entries',
                           'stream=width,height,avg_frame_rate:format=duration', '-of', 'json', src],
                          capture_output=True, creationflags=_NO_WINDOW, timeout=60).stdout
     d = json.loads(out)

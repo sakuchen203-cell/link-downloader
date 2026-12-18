@@ -913,6 +913,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
 
     def _show_from_tray(self):
         self.showNormal()
+        if sys.platform == 'darwin':        # Mac：从后台切到最前面要先激活整个程序
+            from . import macos_compat
+            macos_compat.activate_app()
         self.raise_()
         self.activateWindow()
 
@@ -1289,6 +1292,11 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         if self._restart_pending:
             self._restart_pending = False
             self._spawn_self()
+        if sys.platform == 'darwin':
+            # Mac：quit() 会让系统直接 exit()，PySide6 在 C++ 收尾时销毁界面对象会段错误（弹「意外退出」）。
+            # 任务、设置上面都已经存好了，这里直接结束进程。
+            from . import macos_compat
+            macos_compat.hard_exit(0)
         QApplication.instance().quit()
 
 

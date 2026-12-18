@@ -8,6 +8,7 @@ import base64
 import logging
 import os
 import subprocess
+import sys
 
 import shiboken6
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
@@ -69,7 +70,10 @@ def reveal(path):
     if not path:
         return
     if os.path.isfile(path):
-        subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
+        if sys.platform == 'darwin':
+            subprocess.Popen(['open', '-R', path])      # Mac：在访达里选中
+        else:
+            subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
     elif os.path.isdir(path):
         os.startfile(path)
     else:

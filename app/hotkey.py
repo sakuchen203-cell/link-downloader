@@ -9,10 +9,15 @@ WM_HOTKEY = 0x0312
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
 _MODS = {'ctrl': MOD_CONTROL, 'control': MOD_CONTROL, 'alt': MOD_ALT, 'shift': MOD_SHIFT, 'win': MOD_WIN}
 HOTKEY_ID = 0xB17E
+FORMAT_HINT = ('需要 Cmd / Option / Ctrl（可再加 Shift）+ 字母、数字或 F1~F12，例如 Ctrl+Option+D'
+               if sys.platform == 'darwin' else '需要 Ctrl / Alt / Win + 字母、数字或 F1~F12，例如 Ctrl+Alt+D')
 
 
 def parse(seq):
     """'Ctrl+Alt+D' → (修饰键, 虚拟键码)；格式不对返回 None。"""
+    if sys.platform == 'darwin':        # Mac：Cmd / Option / Ctrl 写法，见 hotkey_mac.py
+        from . import hotkey_mac
+        return hotkey_mac.parse(seq)
     parts = [p.strip().lower() for p in (seq or '').replace(' ', '').split('+') if p.strip()]
     if len(parts) < 2:
         return None
@@ -54,6 +59,13 @@ class GlobalHotkey(QObject):
         super().__init__(parent)
         self.current = ''
         self._filter = None
+        self._mac = None
+        if sys.platform == 'darwin':
+            try:
+                from .hotkey_mac import MacHotkey
+                self._mac = MacHotkey(self.activated.emit)
+            except Exception:  # noqa: BLE001 - 系统接口不可用：快捷键不生效，软件照常用
+                self._mac = None
         if sys.platform == 'win32':
             self._filter = _Filter(self)
             app.installNativeEventFilter(self._filter)
@@ -61,6 +73,11 @@ class GlobalHotkey(QObject):
     def register(self, seq):
         """注册（会先取消旧的）。返回 True / False（快捷键格式不对或已被其它程序占用）。"""
         self.unregister()
+        if self._mac is not None and seq:
+            if self._mac.register(seq):
+                self.current = seq
+                return True
+            return False
         if sys.platform != 'win32' or not seq:
             return False
         parsed = parse(seq)
@@ -73,6 +90,8 @@ class GlobalHotkey(QObject):
         return False
 
     def unregister(self):
+        if self._mac is not None:
+            self._mac.unregister()
         if sys.platform == 'win32' and self.current:
             ctypes.windll.user32.UnregisterHotKey(None, HOTKEY_ID)
         self.current = ''

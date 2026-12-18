@@ -316,9 +316,12 @@ class SettingsPanel(ui.Overlay):
         self._section(lay, '后台与快捷键')
         self._row(lay, '关闭窗口时缩小到托盘', '下载在后台继续；右键托盘图标选「退出」才会真正退出', self._toggle('close_to_tray'))
         self.hotkey_edit = QLineEdit(self.s.hotkey)
-        self.hotkey_edit.setPlaceholderText('例如 Ctrl+Alt+D')
+        self.hotkey_edit.setPlaceholderText('例如 Ctrl+Option+D' if sys.platform == 'darwin' else '例如 Ctrl+Alt+D')
         self.hotkey_edit.setFixedWidth(180)
         self.hotkey_edit.editingFinished.connect(self._set_hotkey)
+        if sys.platform == 'darwin':        # Mac：点一下输入框直接按组合键就能录入
+            from . import hotkey_mac
+            self._hotkey_capture = hotkey_mac.install_capture(self.hotkey_edit, self._set_hotkey)
         self.hotkey_desc = self._row(lay, '全局快捷键', '在任何地方复制视频链接后按下，软件会弹出来并开始解析；留空 = 不使用',
                                      self.hotkey_edit)
         self._row(lay, '剪贴板提示', '复制了新链接、切回本窗口时，在输入框上方提示是否解析',
@@ -419,7 +422,7 @@ class SettingsPanel(ui.Overlay):
         text = self.hotkey_edit.text().strip()
         ok = not text or hotkey.parse(text) is not None
         # 格式不对是错误，一直显示；平时的那句是说明
-        self.hotkey_desc.set_status('' if ok else '格式不对：需要 Ctrl / Alt / Win + 字母、数字或 F1~F12，例如 Ctrl+Alt+D',
+        self.hotkey_desc.set_status('' if ok else '格式不对：' + hotkey.FORMAT_HINT,
                                     error=not ok)
         if ok and text != self.s.hotkey:
             self.s.hotkey = text

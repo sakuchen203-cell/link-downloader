@@ -30,6 +30,10 @@ class SingleInstance:
         name = name or default_name()
         self._mutex = self._event = None
         self.primary = True
+        self._lockfile = None
+        if sys.platform == 'darwin':
+            self._mac_lock()
+            return
         if sys.platform != 'win32':
             return
         self._kernel = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -63,10 +67,38 @@ class SingleInstance:
             self.close()
             raise
 
+    def _mac_lock(self):
+        """Mac：数据目录里的文件锁（进程退出系统自动释放）；第二个进程留一个「唤醒」标记给第一个。"""
+        import fcntl
+        from .config import DATA
+        os.makedirs(DATA, exist_ok=True)
+        self._activate_path = os.path.join(DATA, 'instance.activate')
+        self._lockfile = open(os.path.join(DATA, 'instance.lock'), 'a+')
+        try:
+            fcntl.flock(self._lockfile, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.primary = False
+            try:
+                open(self._activate_path, 'w').close()
+            except OSError:
+                pass
+
     def activation_requested(self):
+        if self._lockfile is not None:
+            if self.primary and os.path.exists(self._activate_path):
+                try:
+                    os.remove(self._activate_path)
+                except OSError:
+                    pass
+                return True
+            return False
         return bool(self._event and self._kernel.WaitForSingleObject(self._event, 0) == 0)
 
     def close(self):
+        if self._lockfile is not None:
+            self._lockfile.close()
+            self._lockfile = None
+            return
         if self._mutex:
             if self.primary:
                 self._kernel.ReleaseMutex(self._mutex)

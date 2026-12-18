@@ -9,6 +9,11 @@ if sys.stdout is None or sys.stderr is None:
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+if sys.platform == 'darwin':
+    # macOS 适配（本 Fork 加的）：补上 os.startfile、钥匙串加密、Homebrew 路径等，见 app/macos_compat.py
+    from app import macos_compat
+    macos_compat.install()
+
 if getattr(sys, 'frozen', False):
     # 打包版：如果在设置里更新过解析内核，优先使用 core_update 文件夹里的新版本
     from app import core_update
@@ -68,6 +73,7 @@ if __name__ == '__main__':
     else:
         from app.single_instance import SingleInstance
         instance = SingleInstance()
+        exit_code = 0
         try:
             if instance.primary:
                 from app import logsafe
@@ -75,5 +81,13 @@ if __name__ == '__main__':
                 logsafe.enable_crash_log(DATA)
                 from app.gui import run
                 run(instance)
+        except SystemExit as e:
+            exit_code = e.code if isinstance(e.code, int) else 0
+            if sys.platform != 'darwin':
+                raise
         finally:
             instance.close()
+        if sys.platform == 'darwin':
+            # Mac：界面已经关好、该保存的都保存了。Python 收尾时 PySide6 销毁剩下的界面对象会段错误
+            # （系统弹「意外退出」），这里直接结束进程跳过那一步（Windows 版是用 TerminateProcess 绕开的）
+            macos_compat.hard_exit(exit_code)

@@ -15,7 +15,9 @@
 import logging
 import json
 import os
+import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -28,6 +30,12 @@ _KNOWN = (('Edge', 'msedge.exe', r'Microsoft\Edge\Application\msedge.exe'),
           ('Chrome', 'chrome.exe', r'Google\Chrome\Application\chrome.exe'),
           ('Brave', 'brave.exe', r'BraveSoftware\Brave-Browser\Application\brave.exe'))
 NAMES = tuple(k[0] for k in _KNOWN)
+IS_MAC = sys.platform == 'darwin'
+# Mac：.app 里真正的可执行文件（名字和 _KNOWN 一一对应）
+_MAC_KNOWN = {'Edge': 'Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+              'Chrome': 'Google Chrome.app/Contents/MacOS/Google Chrome',
+              'Brave': 'Brave Browser.app/Contents/MacOS/Brave Browser'}
+_MAC_PROC_NAMES = tuple(os.path.basename(v) for v in _MAC_KNOWN.values())
 NOT_FOUND = '没有找到 Edge、Chrome 或 Brave 浏览器'
 
 
@@ -63,9 +71,17 @@ def prefer(name):
 
 def installed():
     """电脑上装了哪些：[(名字, 路径)]，优先的在前面。"""
+    out = []
+    if IS_MAC:
+        for name, _exe, _rel in _KNOWN:
+            for root in ('/Applications', os.path.expanduser('~/Applications')):
+                path = os.path.join(root, _MAC_KNOWN[name])
+                if os.path.isfile(path):
+                    out.append((name, path))
+                    break
+        return out
     env = os.environ.get
     roots = [env('ProgramFiles(x86)'), env('ProgramFiles'), env('LOCALAPPDATA')]
-    out = []
     for name, exe, rel in _KNOWN:
         path = _app_path(exe) or next((p for p in (os.path.join(r, rel) for r in roots if r) if os.path.isfile(p)), None)
         if path:
@@ -85,7 +101,7 @@ def find_browser(name=''):
 
 
 def available():
-    return os.name == 'nt' and bool(find_browser()[0])
+    return (os.name == 'nt' or IS_MAC) and bool(find_browser()[0])
 
 
 def owner():
@@ -236,7 +252,8 @@ class Browser:
         args += [*extra, url]
         # 这个进程在软件的 Job 里：软件退出（包括崩溃）时它跟着结束，不会留下开着调试端口的浏览器
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                                     start_new_session=IS_MAC)      # Mac：单独的进程组，结束时连子进程一起结束
         try:
             self.cdp = Cdp(self._wait_ws())
         except Exception as fallback:
@@ -301,8 +318,14 @@ class Browser:
             pass
         if self.proc.poll() is None:
             # 浏览器是多进程的：连它启动的子进程一起结束
-            subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.proc.pid)], capture_output=True,
-                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            if IS_MAC:
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            else:
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.proc.pid)], capture_output=True,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         try:
             os.remove(self._port_file)
         except OSError:
@@ -320,6 +343,8 @@ _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 def profile_processes():
     """用我们的配置目录（profile_dir，几个浏览器的开头都一样）运行着的浏览器进程：[(进程号, 是不是主进程)]。
     后台打开网页用的（webpage.py，browser-page-…）不算：它没有窗口，自己会关。"""
+    if IS_MAC:
+        return _mac_profile_processes()
     needle = PROFILE_DIR.replace("'", "''")
     names = ' OR '.join(f"Name='{k[1]}'" for k in _KNOWN)
     ps = (f"Get-CimInstance Win32_Process -Filter \"{names}\" | "
@@ -337,6 +362,30 @@ def profile_processes():
         if len(parts) == 2 and parts[0].isdigit():
             rows.append((int(parts[0]), parts[1] == '1'))
     return rows
+
+
+def _mac_profile_processes():
+    try:
+        out = subprocess.run(['ps', '-axww', '-o', 'pid=,command='], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = []
+    for line in out.split('\n'):
+        pid, _, cmd = line.strip().partition(' ')
+        if not pid.isdigit() or PROFILE_DIR not in cmd or PROFILE_DIR + '-page-' in cmd:
+            continue
+        exe = cmd.split(' --', 1)[0]
+        if not any(exe.endswith(n) for n in _MAC_PROC_NAMES) and '--type=' not in cmd:
+            continue
+        rows.append((int(pid), '--type=' not in cmd))
+    return rows
+
+
+def _signal(pid, sig):
+    try:
+        os.kill(pid, sig)
+    except OSError:
+        pass
 
 
 def open_plain(url, name=''):
@@ -362,13 +411,19 @@ def close_plain(timeout=10):
     procs = profile_processes()
     for pid, main in procs:
         if main:
-            subprocess.run(['taskkill', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+            if IS_MAC:
+                _signal(pid, signal.SIGTERM)
+            else:
+                subprocess.run(['taskkill', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
     t0 = time.monotonic()
     while procs and time.monotonic() - t0 < timeout:
         time.sleep(0.5)
         procs = profile_processes()
     for pid, _main in procs:
-        subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+        if IS_MAC:
+            _signal(pid, signal.SIGKILL)
+        else:
+            subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, creationflags=_NO_WINDOW)
     if procs:
         time.sleep(1)
 

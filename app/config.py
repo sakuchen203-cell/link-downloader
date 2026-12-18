@@ -82,6 +82,8 @@ def app_root():
 def data_root():
     """用户数据目录 %APPDATA%\\VideoDownloader：设置、下载历史、未完成的任务、网站登录信息、头像、日志、内核更新。
     装在 Program Files 里也能写；卸载 / 升级软件不会丢。B站登录和网盘账号本来就在这里。"""
+    if sys.platform == 'darwin':        # Mac：~/Library/Application Support/VideoDownloader
+        return os.path.join(os.path.expanduser('~'), 'Library', 'Application Support', 'VideoDownloader')
     return os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'VideoDownloader')
 
 
@@ -350,7 +352,13 @@ class Settings:
 
 
 def ffmpeg_dir():
+    name = 'ffmpeg' if sys.platform == 'darwin' else 'ffmpeg.exe'
     for d in (os.path.join(ROOT, 'ffmpeg'), os.path.join(getattr(sys, '_MEIPASS', ROOT), 'ffmpeg')):
-        if os.path.isfile(os.path.join(d, 'ffmpeg.exe')):
+        if os.path.isfile(os.path.join(d, name)):
             return d
+    if sys.platform == 'darwin':        # Mac：用 Homebrew 装的 ffmpeg（brew install ffmpeg）
+        import shutil
+        found = shutil.which('ffmpeg')
+        if found and os.path.isfile(os.path.join(os.path.dirname(found), 'ffprobe')):
+            return os.path.dirname(found)
     return None
