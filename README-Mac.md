@@ -1,7 +1,7 @@
 # 链接解析下载器 · Mac 版（个人 Fork）
 
 上游：https://github.com/MoyerZhang-Claude/link-downloader （GPL-3.0，官方只做 Windows 和安卓）。
-本分支 `mac` 在 v2.9.0 基础上做了 Mac 适配，只供自己使用。Mac 专属改动集中在 `app/macos_compat.py`，其余是各文件里的 `sys.platform == 'darwin'` 分支。
+本分支 `mac` 在 v2.9.0 基础上做了 Mac 适配，2026-12 修改，同样以 GPL-3.0 开源，非官方版本，与上游作者无关，Mac 版的问题请不要找上游反馈。Mac 专属改动集中在 `app/macos_compat.py`，其余是各文件里的 `sys.platform == 'darwin'` 分支。
 
 ## 需要先装
 
@@ -25,7 +25,8 @@ brew install uv ffmpeg go
 - 数据目录：`~/Library/Application Support/VideoDownloader`；下载默认存到 `~/Downloads/链接解析下载器`。
 - 登录信息、网盘账号用钥匙串里的密钥加密（服务名 `LinkDownloader-Mac`）。
 - ffmpeg 用 Homebrew 装的；内置浏览器用 `/Applications` 里的 Chrome / Edge / Brave。
-- 没有：全局快捷键、自绘标题栏、软件内自动更新（日志里「快捷键注册失败」是正常的）。
+- 全局快捷键默认 Control + Option + D，在设置里点一下输入框再按新的组合键即可更改。
+- 没有：自绘标题栏、软件内自动更新。
 - Telegram：自己编译的版本没有内置 API 凭据，要到 https://my.telegram.org/apps 申请 `api_id` / `api_hash`，在 Telegram 登录窗口的「API 凭据」里填。
 
 ## 「分析用」文件夹自动清理
@@ -36,6 +37,6 @@ brew install uv ffmpeg go
 ## 更新到上游新版本
 
 ```
-git fetch origin && git merge origin/main
+git fetch upstream && git merge upstream/main
 ```
 有冲突时主要看 `app/macos_compat.py` 之外那些带 `darwin` 判断的地方。合并后重新编译网盘引擎、重新打包。

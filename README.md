@@ -1,5 +1,7 @@
 # 链接解析下载器
 
+> **这是非官方的 Mac 改版**，用法见 [README-Mac.md](README-Mac.md)。以下是[原项目](https://github.com/MoyerZhang-Claude/link-downloader)的说明，针对 Windows 和安卓。
+
 把分享链接粘贴进来，就能下载里面的视频、图片和文件。抖音、B站、YouTube、X 等上千个网站，百度、夸克等网盘，还有磁力链接、Telegram 都行。
 
 免费、开源，有 Windows 电脑版和安卓版。使用前请先看 [使用条款与免责声明](#使用条款与免责声明)。
