@@ -1020,7 +1020,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray = QSystemTrayIcon(QIcon(app_icon_path()) if app_icon_path() else self.windowIcon(), self)
-        self.tray.setToolTip(APP_NAME)
+        if sys.platform != 'darwin':        # macOS 27 上菜单栏图标的提示条会收不回去，一直浮在屏幕上
+            self.tray.setToolTip(APP_NAME)
         menu = QMenu(self)
         show = QAction('显示主窗口', self)
         show.triggered.connect(self._show_from_tray)
@@ -1362,7 +1363,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             summary += (' · ' if summary else '') + f'处理中 {processing} 个'
         if speed:
             summary += f' · {fmt_speed(speed)}'
-        if self.tray:
+        if self.tray and sys.platform != 'darwin':
             tip = APP_NAME + ('\n' + (summary or '下载中 0 个') +
                               (f' · 等待 {queued} 个' if queued else '') if active else '')
             if tip != getattr(self, '_tray_tip', None):
