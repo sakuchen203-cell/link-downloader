@@ -327,6 +327,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.timer.timeout.connect(self._collect_garbage)
         self.timer.start(600)
         gc.disable()                    # 改成由 _collect_garbage 来做
+        if sys.platform == 'darwin':        # 最小化的窗口会跑进程序坞，用关闭按钮收到后台代替
+            self.setWindowFlag(Qt.WindowMinimizeButtonHint, False)
         QGuiApplication.instance().applicationStateChanged.connect(self._on_app_state)
         self._really_quit = False
         self.hotkey = GlobalHotkey(QApplication.instance(), self)
@@ -1261,6 +1263,10 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
 
     # ------------------------------------------------------------ 剪贴板
     def _on_app_state(self, state):
+        # Mac 版不占程序坞：窗口关到后台以后，再打开一次 App 就弹回来
+        if (sys.platform == 'darwin' and state == Qt.ApplicationActive and self.isHidden()
+                and not getattr(self, '_shutting_down', False)):
+            self._show_from_tray()
         if state == Qt.ApplicationActive:
             self._refresh_greeting()
             self._bili_recheck_soon()

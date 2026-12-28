@@ -39,4 +39,5 @@ exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='LinkDownloader', cons
 coll = COLLECT(exe, a.binaries, a.datas, name='LinkDownloader', upx=False)
 app = BUNDLE(coll, name='链接解析下载器.app', icon='app/icon.icns', bundle_identifier='local.linkdownloader.mac',
              info_plist={'CFBundleDisplayName': '链接解析下载器', 'CFBundleShortVersionString': '2.9.8-mac',
-                         'NSHighResolutionCapable': True, 'LSMinimumSystemVersion': '12.0'})
+                         'NSHighResolutionCapable': True, 'LSUIElement': True,   # 不占程序坞，只在菜单栏
+                         'LSMinimumSystemVersion': '12.0'})
