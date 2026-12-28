@@ -23,13 +23,14 @@ with open(os.path.join(work, 'bundled_deps.json'), 'w', encoding='utf-8') as f:
     json.dump(deps, f)
 
 hiddenimports = collect_submodules('yt_dlp_ejs') + ['curl_cffi', 'zxingcpp', 'keyring.backends.macOS']
-datas = [('app/icon.ico', 'app'), ('app/fonts', 'app/fonts'),
+datas = [('app/icon.ico', 'app'), ('app/fonts', 'app/fonts'), ('app/xunlei_web.js', 'app'),
          (os.path.join(work, 'ytdlp_version.txt'), '.'), (os.path.join(work, 'bundled_deps.json'), '.'),
          ('notices/common.txt', 'notices'), ('LICENSE', '.')] + collect_data_files('yt_dlp_ejs')
 binaries = [('pan/bin/pan-engine', '.')]
 excludes = ['tkinter', 'unittest', 'pydoc', 'PySide6.QtNetwork', 'PySide6.QtQml', 'PySide6.QtQuick',
             'PySide6.QtSql', 'PySide6.QtTest', 'PySide6.QtXml', 'PySide6.QtOpenGL', 'PySide6.QtPdf',
-            'PySide6.QtDBus', 'PySide6.QtConcurrent', 'PySide6.QtPrintSupport']
+            'PySide6.QtDBus', 'PySide6.QtConcurrent', 'PySide6.QtPrintSupport',
+            'cryptography', 'mcp', 'pydantic']      # 只有「AI 助手」用，Mac 版没有这个功能
 
 a = Analysis(['main.py'], pathex=['.'], hiddenimports=hiddenimports, datas=datas, binaries=binaries, excludes=excludes)
 pyz = PYZ(a.pure)
@@ -37,5 +38,5 @@ exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='LinkDownloader', cons
           argv_emulation=False)
 coll = COLLECT(exe, a.binaries, a.datas, name='LinkDownloader', upx=False)
 app = BUNDLE(coll, name='链接解析下载器.app', icon='app/icon.icns', bundle_identifier='local.linkdownloader.mac',
-             info_plist={'CFBundleDisplayName': '链接解析下载器', 'CFBundleShortVersionString': '2.9.0-mac',
+             info_plist={'CFBundleDisplayName': '链接解析下载器', 'CFBundleShortVersionString': '2.9.8-mac',
                          'NSHighResolutionCapable': True, 'LSMinimumSystemVersion': '12.0'})

@@ -17,15 +17,17 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 val PAN_PROVIDERS = linkedMapOf("baidu" to "百度网盘", "quark" to "夸克网盘", "pan123" to "123云盘", "mega" to "Mega",
+    "uc" to "UC网盘", "xunlei" to "迅雷云盘",
     "pikpak" to "PikPak",            // 2.8.0：图片、音频、短视频不用登录，别的登录后先转存再下
     "torrent" to "BT 种子",          // 磁力链接 / 种子文件（2.7.0），也由网盘引擎下载
     "telegram" to "Telegram")       // Telegram 频道也由网盘引擎解析和下载（TgModel.kt）
-val PAN_LOGIN_PROVIDERS = listOf("baidu", "quark", "pan123", "pikpak")
+val PAN_LOGIN_PROVIDERS = listOf("baidu", "quark", "uc", "xunlei", "pan123", "pikpak")
 /** 在浏览器里授权登录的，别的都是扫码 */
 val PAN_BROWSER_LOGIN = setOf("pikpak")
 /** 下载前可能要先临时转存到自己网盘的（夸克；百度非会员的大文件；PikPak 不登录下不全的） */
-val PAN_STAGE_PROVIDERS = listOf("baidu", "quark", "pikpak")
+val PAN_STAGE_PROVIDERS = listOf("baidu", "quark", "pikpak", "xunlei")
 val PAN_LOGOS = mapOf("baidu" to "brand_baidupan", "quark" to "brand_quark", "pan123" to "brand_123pan", "mega" to "brand_mega",
+    "uc" to "drive_uc", "xunlei" to "drive_xunlei",
     "pikpak" to "brand_pikpak", "torrent" to "magnet", "telegram" to "brand_telegram")
 
 /** 网盘分享里的一个文件 / 文件夹（文件树的一行）。state：勾选状态，文件夹可能是「部分勾选」。 */
@@ -47,12 +49,120 @@ class PanNode(val entry: JSONObject, val depth: Int, val parent: PanNode?) {
     /** 名字一行放不下（被省略了）/ 点开显示了完整的名字 */
     var nameCut by mutableStateOf(false)
     var nameOpen by mutableStateOf(false)
+
+    internal fun listingFailed() {
+        if (children.isEmpty()) expanded = false
+        else loadNote = "未读完，重新展开重试"
+    }
+
+    internal fun child(o: JSONObject) =
+        PanNode(o, depth + 1, this).also { it.state = restState; it.restState = restState }
+
+    /** 只在第一页仍然匹配时保留勾选和展开。重试时目录可能已变化，不能凭 ID 沿用旧文件。 */
+    internal fun finishListing(entries: JSONArray): Boolean {
+        val changed = children.indices.any { i ->
+            val row = entries.optJSONObject(i)
+            val old = children[i]
+            row == null || old.id != row.optString("id") || old.name != row.optString("name") ||
+                old.size != row.optLong("size", -1) || old.isDir != row.optBoolean("isDir") ||
+                old.entry.optString("path") != row.optString("path") || old.entry.optLong("modTime") != row.optLong("modTime")
+        }
+        if (changed) {
+            children.clear()
+            state = ToggleableState.Off
+            restState = ToggleableState.Off
+        }
+        loaded = true
+        val start = children.size
+        children.addAll(List(entries.length() - start) { child(entries.getJSONObject(start + it)) })
+        return changed
+    }
 }
 
+/** 搜索或收起上级目录会隐藏预览，但不能绕过下载前检查。 */
+internal fun incompleteSelection(nodes: List<PanNode>): String? {
+    for (n in nodes) {
+        if (!n.isDir || n.state == ToggleableState.Off) continue
+        if (n.loading && n.state == ToggleableState.Indeterminate) return "文件夹还在读取，读完再点下载"
+        if (!n.loading && !n.loaded && n.children.isNotEmpty()) return "选中的文件夹未读完，请重新展开重试，或取消勾选该文件夹"
+        incompleteSelection(n.children)?.let { return it }
+    }
+    return null
+}
+
+// 纯 v2 磁链仍走本机。发送前由引擎核对原链接、特征码和私有种子标记。
+private val btihParam = Regex("[?&]xt=urn:btih:(?:[0-9a-f]{40}|[a-z2-7]{32})(?:&|$)", RegexOption.IGNORE_CASE)
+internal class MagnetSave(val session: String, val selected: List<PanNode>?)
+internal enum class MagnetReceipt { FAILED, SAVED, CHANGED, DOWNLOAD }
+
 /** 首页里的一个网盘分享。state：opening 打开中 / password 要提取码 / error 出错 / list 文件列表 */
-class PanShare(val seq: Long, val link: JSONObject, override val batch: Int) : ResultCard {
+class PanShare(val seq: Long, val link: JSONObject, override val batch: Int, preferXunlei: Boolean = false) : ResultCard {
     override val cardKey get() = "p$seq"
-    val provider: String = link.optString("provider")
+    val isMagnet = link.optString("provider") == "torrent" && link.optJSONObject("extra")?.optString("kind") == "magnet" &&
+        link.optString("url").let { it.startsWith("magnet:?", true) && it.none(Char::isISOControl) }
+    var cloudMagnet by mutableStateOf(preferXunlei && isMagnet && btihParam.containsMatchIn(link.optString("url")))
+        private set
+    private var pendingMagnet by mutableStateOf<MagnetSave?>(null)
+    val magnetSaving get() = pendingMagnet != null
+    var magnetRetry by mutableStateOf(false)
+    var magnetLogin by mutableStateOf(false)
+    var magnetSaved by mutableStateOf(false)
+    val originalProvider = link.optString("provider")
+    val provider get() = if (cloudMagnet) "xunlei" else originalProvider
+    val canDownload get() = !adding && !magnetSaving && note.isEmpty() && !stageBlocked && (!cloudMagnet || magnetSaved)
+    internal val hasMagnetPreview get() = session.isNotBlank() && note.isNotBlank() && roots.isNotEmpty()
+    val canSaveMagnet get() = cloudMagnet && state == "list" && hasMagnetPreview &&
+        !magnetSaving && !magnetSaved && !magnetRetry && !magnetLogin && !adding
+    // 只改变这次打开请求。系统接管、去重和历史重新解析仍使用原始磁链。
+    fun openLink(): JSONObject = if (cloudMagnet) JSONObject(link.toString()).put("provider", "xunlei") else link
+    fun useCloudMagnet(enabled: Boolean) {
+        if (isMagnet && !adding && !magnetSaving) cloudMagnet = enabled
+    }
+
+    /** 整个勾上的文件夹只给文件夹本身，由引擎展开。 */
+    fun picked(): List<PanNode> {
+        val out = ArrayList<PanNode>()
+        fun walk(list: List<PanNode>) {
+            for (n in list) when (n.state) {
+                ToggleableState.On -> out.add(n)
+                ToggleableState.Indeterminate -> walk(n.children)
+                else -> {}
+            }
+        }
+        walk(roots)
+        return out
+    }
+
+    internal fun beginMagnetSave(downloadSelected: Boolean, warn: (String) -> Unit): MagnetSave? {
+        if (!canSaveMagnet) return null
+        val selected = if (downloadSelected) {
+            incompleteSelection(roots)?.let { warn(it); return null }
+            picked().ifEmpty { warn("还没有勾选要下载的文件"); return null }
+        } else null
+        return MagnetSave(session, selected).also { pendingMagnet = it }
+    }
+
+    internal fun finishMagnetSave(save: MagnetSave, result: Any?, err: EngineError): MagnetReceipt? {
+        if (pendingMagnet !== save) return null
+        pendingMagnet = null
+        if (!cloudMagnet || state != "list" || session != save.session) return null
+        req = 0
+        if (err.isNotEmpty() || err.code.isNotEmpty() || (result != "OK" && result != "PENDING")) {
+            note = err.message.ifEmpty { "请先在迅雷云盘核对任务状态，再重新解析" }
+            magnetLogin = err.login
+            magnetRetry = !err.login && !err.expired
+            return MagnetReceipt.FAILED
+        }
+        magnetSaved = true
+        note = ""
+        // 等待期间允许改选。仅当仍是同一批节点、各目录的选择都完整时才接着下载。
+        return when {
+            save.selected == null -> MagnetReceipt.SAVED
+            !canDownload || incompleteSelection(roots) != null || save.selected != picked() -> MagnetReceipt.CHANGED
+            else -> MagnetReceipt.DOWNLOAD
+        }
+    }
+
     val linkId: String = link.optString("id")
     var state by mutableStateOf("opening")
     var error by mutableStateOf("")
@@ -65,14 +175,25 @@ class PanShare(val seq: Long, val link: JSONObject, override val batch: Int) : R
     var stage by mutableStateOf("")
     var stageWarn by mutableStateOf(false)
     var stageLogin by mutableStateOf(false)
+    // PikPak 的免登录文件仍能下载。
+    val stageBlocked get() = stageLogin && (provider == "baidu" || provider == "quark")
+    internal fun setStage(note: JSONObject?) {
+        stage = note?.optString("text").orEmpty()
+        stageWarn = note?.optBoolean("warn") == true
+        stageLogin = note?.optBoolean("login") == true
+    }
     var stageSeq = 0
     /** 登录以后加一：提醒要重新问 */
     var stageAgain by mutableStateOf(0)
     var session = ""
     val roots = mutableStateListOf<PanNode>()
     var adding by mutableStateOf(false)
+    var repeatBatch by mutableStateOf("")
     var addNote by mutableStateOf("")
     val batchIds = mutableStateListOf<Long>()
+    val readyForBatch: Boolean
+        get() = state == "list" && canDownload && batchIds.isEmpty() &&
+            roots.any { it.state != ToggleableState.Off }
     var req = 0L
     /** 搜索文件名（文件太多时）：搜索词；没点开过的文件夹第一次搜的时候一次读完（listTree） */
     var query by mutableStateOf("")
@@ -83,7 +204,7 @@ class PanShare(val seq: Long, val link: JSONObject, override val batch: Int) : R
     val autoOpen = ArrayList<PanNode>()     // 搜索时自动展开的文件夹（清空搜索时收回去）
     val q get() = query.trim().lowercase()
     val name get() = PAN_PROVIDERS[provider] ?: link.optString("providerName", "网盘")
-    val key get() = "$provider:$linkId"
+    val key get() = PanModel.linkKey(link)
 
     /** 分享链接（有提取码时带上 pwd=，以后重新解析不用再输入） */
     fun shareUrl(): String {
@@ -100,13 +221,34 @@ internal fun panFilePage(tasks: List<PanTask>, page: Int): List<PanTask> {
 }
 
 /** 一次「下载」= 一个批次（网盘引擎里的一批任务）。 */
-class PanBatch(val id: Long, val provider: String, val title: String, val url: String, val saveDir: String,
-               val taskIds: List<String>, val ts: Long, state: String) {
+class PanBatch(val id: Long, val provider: String, title: String, url: String, saveDir: String,
+               taskIds: List<String>, val ts: Long, state: String) {
+    var title by mutableStateOf(title)
+        private set
+    var url by mutableStateOf(url)
+        private set
+    var saveDir by mutableStateOf(saveDir)
+        private set
+    var taskIds by mutableStateOf(taskIds)
+        private set
+    internal var awaitingReply = false
     internal val removal = BatchRemoval()
     var state by mutableStateOf(state)          // active / done
     val name get() = PAN_PROVIDERS[provider] ?: provider
 
     fun tasks() = taskIds.mapNotNull { PanEngine.tasks[it] }
+
+    /** 任务事件先到时，只有同一批仍在等的申请才能补齐原卡片和备份选择。 */
+    internal fun confirmReceipt(provider: String, title: String, url: String, dir: String, ids: List<String>): Boolean {
+        if (!awaitingReply || removal.waiting || removal.failed || this.provider != provider ||
+            ids.size != taskIds.size || ids.toSet() != taskIds.toSet()) return false
+        awaitingReply = false
+        this.title = title
+        this.url = url
+        saveDir = dir
+        taskIds = ids
+        return true
+    }
 
     fun toJson(): JSONObject = JSONObject().put("id", id).put("provider", provider).put("title", title).put("url", url)
         .put("saveDir", saveDir).put("taskIds", JSONArray(taskIds)).put("ts", ts).put("state", state)
@@ -121,8 +263,16 @@ class PanBatch(val id: Long, val provider: String, val title: String, val url: S
 /** total / done 数的是任务；files 数的是文件（BT 种子一个任务里有好几个文件） */
 data class BatchStats(val total: Int, val done: Int, val failed: Int, val running: Int, val queued: Int, val paused: Int,
                       val size: Long, val downloaded: Long, val speed: Long, val verified: Int, val phase: String,
-                      val files: Int = total, val heldByNet: Int = 0, val error: String = "", val needLogin: Boolean = false) {
+                      val files: Int = total, val heldByNet: Int = 0, val error: String = "", val needLogin: Boolean = false,
+                      val listFailed: Boolean = false) {
     val active get() = running + queued
+    internal fun waitingForList(expected: Int, alive: Boolean, loaded: Boolean) =
+        !alive || (!loaded && total < expected)
+    /** 重连时可能只收到几条进度更新，不能用它们代表整批，也不能据此操作整批。 */
+    internal fun forDisplay(expected: Int, alive: Boolean, loaded: Boolean, failed: Boolean): BatchStats =
+        if (waitingForList(expected, alive, loaded))
+            BatchStats(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "", listFailed = alive && failed)
+        else this
     val progress get() = if (size > 0) (downloaded.toFloat() / size).coerceIn(0f, 1f) else if (total > 0 && done == total) 1f else 0f
     val eta get() = if (speed > 0 && size > downloaded) (size - downloaded) / speed else 0L
 }
@@ -131,6 +281,13 @@ data class BatchStats(val total: Int, val done: Int, val failed: Int, val runnin
 data class PanAccount(val provider: String, val name: String, val loggedIn: Boolean, val nickname: String, val vip: String,
                       val note: String, val expiresAt: Long, val checked: Boolean = false, val expired: Boolean = false,
                       val offline: Boolean = false) {
+    internal fun afterCheck(result: JSONObject?): PanAccount {
+        // 没问到、答非所问都不能清掉原登录，也不能据此判断已经失效。
+        if (result == null || result.optString("provider") != provider || !result.optBoolean("loggedIn"))
+            return copy(offline = true)
+        return from(result)
+    }
+
     companion object {
         fun from(o: JSONObject) = PanAccount(o.optString("provider"), o.optString("providerName"), o.optBoolean("loggedIn"),
             o.optString("nickname"), o.optString("vip"), o.optString("note"), o.optLong("expiresAt"),
@@ -145,12 +302,25 @@ class PanLogin(val provider: String) {
     var link by mutableStateOf("")
     var link2 by mutableStateOf("")
     var qrId by mutableStateOf("")
+    var qrGeneration = 0
+    var request: Long? = null
+    var verifying by mutableStateOf(false)
+    fun stopRequests() {
+        qrGeneration++
+        request?.let(PanEngine::cancel)
+        request = null
+        qrId = ""
+        png = null
+        image = null
+        verifying = false
+    }
     var image by mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
     var png: ByteArray? = null
     var hint by mutableStateOf("")
     var status by mutableStateOf("正在获取二维码…")
     var expired by mutableStateOf(false)
     val name get() = PAN_PROVIDERS[provider] ?: provider
+    val scanner get() = if (provider == "uc") "UC 浏览器" else "$name App"
     /** 「登录百度网盘」「登录 PikPak」（英文名前面空一格） */
     val title get() = if (web) "登录 $name" else "登录$name"
 }
@@ -158,26 +328,43 @@ class PanLogin(val provider: String) {
 /** 首页 / 下载页 / 设置里和网盘有关的状态与操作（MainViewModel 持有一份）。 */
 class PanModel(private val vm: MainViewModel, private val app: Application) {
     val shares = mutableStateListOf<PanShare>()
+    var xunleiMagnetFirst by mutableStateOf(vm.prefs.getBoolean(XUNLEI_MAGNET_FIRST, false))
+        private set
+
+    fun preferXunleiMagnets(enabled: Boolean) {
+        xunleiMagnetFirst = enabled
+        vm.prefs.edit().putBoolean(XUNLEI_MAGNET_FIRST, enabled).apply()
+    }
+
     private val transfers = (app as LinkApplication).transfers
     val batches = transfers.batches
     private val token = Any()
     var accounts by mutableStateOf(listOf<PanAccount>())
         private set
+    private var accountReadSeq = 0
+    private var checkSeq = 0
+    var checkingAccounts by mutableStateOf(false)
+        private set
     private var signing by mutableStateOf<PanLogin?>(null)
     var login: PanLogin?
         get() = signing
-        set(v) { signing = v; if (v == null) CloudKeepAlive.signedIn() }
+        set(v) {
+            if (signing !== v) signing?.stopRequests()
+            signing = v
+            if (v == null) CloudKeepAlive.signedIn()
+        }
     var captcha by mutableStateOf<JSONObject?>(null)
     var captchaBusy by mutableStateOf(false)        // 正在换一张验证码
     private val seq = AtomicLong(1)
     private var started = false
 
     companion object {
-        private val PAN_URL = Regex("^(?:https?://(?:(?:pan|yun)\\.baidu\\.com/(?:s/|p/s/|share/|wap/)|pan\\.quark\\.cn/s/" +
+        private const val XUNLEI_MAGNET_FIRST = "xunlei_magnet_first"
+        private val PAN_URL = Regex("^(?:https?://(?:(?:pan|yun)\\.baidu\\.com/(?:s/|p/s/|share/|wap/)|pan\\.quark\\.cn/s/|(?:drive\\.uc\\.cn|pan\\.xunlei\\.com)/s/[A-Za-z0-9_-]{6,}" +
             "|(?:www\\.)?(?:123pan\\.com|123pan\\.cn|123684\\.com|123865\\.com|123912\\.com|123592\\.com)/s/" +
             "|\\d+\\.share\\.123pan\\.cn/|mega\\.(?:nz|co\\.nz|io)/|(?:www\\.)?mypikpak\\.(?:com|net)/s/)" +
             "|magnet:\\?|https?://[^?#\\s]+\\.torrent(?:[?#]|$))", RegexOption.IGNORE_CASE)      // 磁力 / 种子网址交给 BT
-        private val PAN_TEXT = Regex("(?:pan|yun)\\.baidu\\.com/|pan\\.quark\\.cn/s/|123pan\\.c(?:om|n)|123684\\.com|123865\\.com" +
+        private val PAN_TEXT = Regex("(?:pan|yun)\\.baidu\\.com/|pan\\.quark\\.cn/s/|(?:drive\\.uc\\.cn|pan\\.xunlei\\.com)/s/[A-Za-z0-9_-]{6,}|123pan\\.c(?:om|n)|123684\\.com|123865\\.com" +
             "|123912\\.com|123592\\.com|mega\\.(?:nz|co\\.nz|io)/|mypikpak\\.(?:com|net)/s/|magnet:\\?|\\.torrent\\b", RegexOption.IGNORE_CASE)
 
         /** 一个分享的编号（判断是不是已经在列表里） */
@@ -192,6 +379,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         PanEngine.onMessage = { vm.toast(it) }
         PanEngine.onTasks = { vm.tg.onTasks(it) }
         PanEngine.onCaptcha = { fetchCaptcha() }
+        PanEngine.onCleanupWarning = vm::toast
         PanEngine.onAddProgress = { p ->
             val sid = p.optString("sessionId")
             shares.firstOrNull { it.adding && it.session == sid }?.let {
@@ -203,6 +391,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         }
         PanEngine.onListProgress = { onListProgress(it) }
         PanEngine.onTgScanProgress = { vm.tg.onScanProgress(it) }
+        PanEngine.onTgAuthLost = { vm.tg.onAuthLost() }
         PanEngine.onReady = { onReady() }
         PanEngine.start(app)
     }
@@ -218,7 +407,8 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun keepRunning() = transfers.keepRunning()
-    fun stats(b: PanBatch) = transfers.stats(b)
+    fun stats(b: PanBatch) = transfers.stats(b).forDisplay(b.taskIds.size, PanEngine.alive,
+        PanEngine.tasksLoaded, PanEngine.listFailed)
 
     private fun onReady() {
         PanEngine.takeLoginWarning().takeIf { it.isNotEmpty() }?.let { vm.toast(it) }
@@ -243,7 +433,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
                 if (old.state in setOf("error", "password")) { open(old, link.optString("pwd").ifEmpty { old.pwd }); again++ }
                 continue
             }
-            val s = PanShare(seq.getAndIncrement(), link, batch)
+            val s = PanShare(seq.getAndIncrement(), link, batch, preferXunlei = xunleiMagnetFirst)
             shares.add(n, s)
             open(s)
             n++
@@ -252,20 +442,33 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun open(s: PanShare, pwd: String = s.pwd) {
+        if (s.adding || s.magnetSaving || s !in shares) return
+        if (s.req != 0L) PanEngine.cancel(s.req)
+        s.magnetLogin = false
+        s.magnetRetry = false
+        s.magnetSaved = false
+        s.stageSeq++
+        s.setStage(null)
+        s.repeatBatch = ""
         PanEngine.retryIfNeeded()
         s.pwd = pwd
         s.state = "opening"
+        s.title = s.link.optString("url")
         s.error = ""
         if (s.treeReq != 0L) PanEngine.cancel(s.treeReq)
         s.treeReq = 0
         s.treeLoading = false
         if (s.session.isNotEmpty()) PanEngine.call("closeShare", JSONObject().put("sessionId", s.session))
         s.session = ""
-        s.req = PanEngine.call("openShare", JSONObject().put("link", s.link).put("pwd", pwd)) { r, e ->
+        s.req = PanEngine.call("openShare", JSONObject().put("link", s.openLink()).put("pwd", pwd)) { r, e ->
             s.req = 0
             val res = r as? JSONObject
             when {
-                e.isNotEmpty() || res == null -> { s.state = "error"; s.error = e.message.ifEmpty { "打开分享失败" } }
+                e.isNotEmpty() || res == null -> {
+                    s.state = "error"
+                    s.error = e.message.ifEmpty { "打开分享失败" }
+                    s.magnetLogin = s.cloudMagnet && e.login
+                }
                 res.optBoolean("needPassword") -> {
                     s.state = "password"
                     s.pwdLabel = res.optString("passwordLabel").ifEmpty { "提取码" }
@@ -277,6 +480,11 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
                     val entries = res.optJSONArray("entries") ?: JSONArray()
                     s.roots.clear()
                     for (i in 0 until entries.length()) s.roots.add(PanNode(entries.getJSONObject(i), 0, null))
+                    if (s.cloudMagnet && !s.hasMagnetPreview) {
+                        s.state = "error"
+                        s.error = "迅雷云盘没有返回完整的磁链预览，请重新解析"
+                        return@call
+                    }
                     s.query = ""
                     s.treeNote = ""
                     s.treeAsked.clear()
@@ -289,6 +497,31 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         }
     }
 
+    fun switchMagnet(s: PanShare) {
+        if (!s.isMagnet || s.adding || s.magnetSaving) return
+        s.useCloudMagnet(!s.cloudMagnet)
+        open(s)
+    }
+
+    /** 只由卡片上的两个云端保存按钮调用。批量下载始终走 download。 */
+    fun saveMagnet(s: PanShare, downloadSelected: Boolean = false) {
+        if (s !in shares) return
+        val save = s.beginMagnetSave(downloadSelected, vm::toast) ?: return
+        s.req = PanEngine.call("saveMagnet", JSONObject().put("sessionId", save.session)) { result, err ->
+            if (s !in shares) return@call
+            when (s.finishMagnetSave(save, result, err)) {
+                null -> return@call
+                MagnetReceipt.FAILED -> {
+                    vm.toast(s.note)
+                    if (err.expired) open(s)
+                }
+                MagnetReceipt.SAVED -> vm.toast(if (result == "OK") "已保存到迅雷云盘" else "已交给迅雷云盘下载")
+                MagnetReceipt.CHANGED -> vm.toast("已交给迅雷云盘，勾选内容有变，请确认后点「下载到本机」")
+                MagnetReceipt.DOWNLOAD -> download(s)
+            }
+        }
+    }
+
     /** 分享打开成功：记一条解析记录（历史记录页 + 网盘分区，以后点一下就能重新解析） */
     private fun recordParse(s: PanShare) {
         val files = s.roots.filter { !it.isDir }
@@ -296,9 +529,12 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         val size = files.sumOf { maxOf(0L, it.size) }
         val info = listOfNotNull(if (dirs > 0) "$dirs 个文件夹" else null, if (files.isNotEmpty()) "${files.size} 个文件" else null,
             if (size > 0) fmtSize(size) else null).joinToString(" · ")
+        val title = s.title
+        val name = s.name
+        val count = s.roots.size
         vm.viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                PyBridge.parseAdd("pan", "pan:${s.provider}:${s.linkId}", s.title, s.name, "", s.shareUrl(), info, s.roots.size, size)
+                PyBridge.parseAdd("pan", "pan:${s.key}", title, name, "", s.shareUrl(), info, count, size)
             }
             vm.afterParseRecorded()
         }
@@ -324,29 +560,17 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
             n.loading = false
             n.loadNote = ""
             if (e.isNotEmpty()) {
-                n.expanded = false
-                n.children.clear()
-                if (n.state == ToggleableState.Indeterminate) n.state = n.restState
-                vm.toast("读取文件夹失败：$e")
+                n.listingFailed()
+                vm.toast(if (n.children.isEmpty() || e.expired) "读取文件夹失败：$e" else "文件夹未读完，重新展开可重试：$e")
                 if (e.expired) open(s)
                 return@call
             }
-            n.loaded = true
-            // 大文件夹先显示了第一页（见 onListProgress）：那些行原样留着（勾选、展开都不变），后面的接上
-            val arr = r as? JSONArray ?: JSONArray()
-            val old = n.children.associateBy { it.id }
-            val all = List(arr.length()) { i ->
-                val o = arr.getJSONObject(i)
-                old[o.optString("id")] ?: child(n, o)
+            if (n.finishListing(r as? JSONArray ?: JSONArray())) {
+                vm.toast("文件夹内容有变化，请重新勾选这个文件夹里的文件")
             }
-            n.children.clear()
-            n.children.addAll(all)
-            if (old.isNotEmpty()) updateUp(n)
+            updateUp(if (n.children.isEmpty()) n.parent else n)
         }
     }
-
-    private fun child(parent: PanNode, o: JSONObject) =
-        PanNode(o, parent.depth + 1, parent).also { it.state = parent.restState; it.restState = parent.restState }
 
     /** 大文件夹（几千个文件）要分很多页读：第一页一到就先显示出来，之后在文件夹那一行显示读到了多少 */
     private fun onListProgress(p: JSONObject) {
@@ -359,7 +583,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         n.loadNote = if (total > 0) "读取中 $loaded/$total" else "读取中 $loaded 项"
         val arr = p.optJSONArray("entries") ?: return
         if (n.children.isNotEmpty()) return
-        for (i in 0 until arr.length()) n.children.add(child(n, arr.getJSONObject(i)))
+        for (i in 0 until arr.length()) n.children.add(n.child(arr.getJSONObject(i)))
     }
 
     private fun findNode(list: List<PanNode>, id: String): PanNode? {
@@ -434,7 +658,7 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
 
     private fun unloadedDirs(list: List<PanNode>, out: MutableList<String>): List<String> {
         for (n in list) if (n.isDir) {
-            if (n.loaded || n.loading) unloadedDirs(n.children, out) else out.add(n.id)
+            if (n.loaded || n.loading || n.children.isNotEmpty()) unloadedDirs(n.children, out) else out.add(n.id)
         }
         return out
     }
@@ -443,11 +667,10 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     private fun fill(list: List<PanNode>, dirs: JSONObject) {
         for (n in list) {
             if (!n.isDir) continue
-            if (!n.loaded && !n.loading) {
+            if (!n.loaded && !n.loading && n.children.isEmpty()) {
                 val arr = dirs.optJSONArray(n.id) ?: continue
                 n.loaded = true
-                n.children.clear()
-                for (i in 0 until arr.length()) n.children.add(child(n, arr.getJSONObject(i)))
+                for (i in 0 until arr.length()) n.children.add(n.child(arr.getJSONObject(i)))
             }
             fill(n.children, dirs)
         }
@@ -495,20 +718,6 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         val hits = matches(s)
         s.roots.forEach { setDown(it, ToggleableState.Off) }
         hits.forEach { setDown(it, ToggleableState.On); updateUp(it.parent) }
-    }
-
-    /** 勾选的条目（整个勾上的文件夹只给文件夹本身，由引擎展开） */
-    fun picked(s: PanShare): List<PanNode> {
-        val out = ArrayList<PanNode>()
-        fun walk(list: List<PanNode>) {
-            for (n in list) when (n.state) {
-                ToggleableState.On -> out.add(n)
-                ToggleableState.Indeterminate -> walk(n.children)
-                else -> {}
-            }
-        }
-        walk(s.roots)
-        return out
     }
 
     /** 文件树里现在能看到的行（展开的文件夹带上里面的内容）。
@@ -568,12 +777,10 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     /** 问引擎：勾选的这些要不要先转存到自己网盘、空间够不够（文字由引擎写，电脑和手机用同一份） */
     fun askStage(s: PanShare, sizes: List<Long>, folders: Int) {
         val seq = ++s.stageSeq
-        PanEngine.call("stageNote", JSONObject().put("sessionId", s.session).put("sizes", JSONArray(sizes)).put("folders", folders)) { r, _ ->
-            if (seq != s.stageSeq) return@call
-            val o = r as? JSONObject
-            s.stage = o?.optString("text").orEmpty()
-            s.stageWarn = o?.optBoolean("warn") == true
-            s.stageLogin = o?.optBoolean("login") == true
+        PanEngine.call("stageNote", JSONObject().put("sessionId", s.session).put("sizes", JSONArray(sizes)).put("folders", folders)) { r, e ->
+            if (e.isNotEmpty() || seq != s.stageSeq || s !in shares || s.state != "list") return@call
+            s.setStage(r as? JSONObject ?: return@call)
+            if (s.stageLogin && accounts.any { it.provider == s.provider && it.loggedIn && !it.expired }) refreshAccounts()
         }
     }
 
@@ -582,15 +789,15 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     fun saveDir(provider: String) = if (provider == "torrent") File(PanEngine.downloadRoot().parentFile, "BT 种子").path
         else File(PanEngine.downloadRoot(), PAN_PROVIDERS[provider] ?: provider).path
 
-    fun download(s: PanShare) {
-        if (s.adding || s.state != "list") return
-        // 文件夹还没读完、又只勾了里面的一部分：要等读完才知道勾了哪些
-        if (visible(s).any { it.loading && it.state == ToggleableState.Indeterminate }) {
-            vm.toast("文件夹还在读取，读完再点下载"); return
-        }
-        val picked = picked(s)
+    fun download(s: PanShare, repeat: String = "") {
+        if (s.adding || s.magnetSaving || s.state != "list" || s !in shares) return
+        s.repeatBatch = ""
+        incompleteSelection(s.roots)?.let { vm.toast(it); return }
+        val picked = s.picked()
         if (picked.isEmpty()) { vm.toast("还没有勾选要下载的文件"); return }
         if (s.note.isNotEmpty()) { vm.toast(s.note); return }
+        if (s.stageBlocked) { vm.toast(s.stage); return }
+        if (!s.canDownload) return
         val dir = File(saveDir(s.provider))
         if (!dir.isDirectory && !dir.mkdirs()) {
             vm.toast("没法写入「下载/${Storage.FOLDER}/网盘」：请在系统设置里允许本应用使用存储空间")
@@ -605,21 +812,23 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         val entries = JSONArray(picked.map { it.entry })
         val addedBatch = transfers.Addition(s.provider, title, s.shareUrl(), dir.path, owner)
         s.req = PanEngine.call("addShareTasks", JSONObject().put("sessionId", s.session).put("entries", entries)
-            .put("saveDir", dir.path), save = addedBatch::save) { r, e ->
+            .put("saveDir", dir.path).put("repeatBatch", repeat), save = addedBatch::save) { r, e ->
             s.req = 0
             s.adding = false
             s.addNote = ""
             if (e.isNotEmpty()) {
                 if (e.expired) { vm.toast("解析结果过期了，已重新打开分享，请再点一次下载"); open(s) }
-                else vm.toast("添加失败：$e")
+                else vm.toast("未能确认添加：$e")
                 return@call
             }
             val res = r as? JSONObject ?: return@call
+            s.repeatBatch = res.optString("duplicate")
+            if (s.repeatBatch.isNotEmpty()) return@call
             val added = res.optJSONArray("added") ?: JSONArray()
             val errors = res.optJSONArray("errors")?.length() ?: 0
             if (added.length() == 0) { vm.toast("没有加入任何文件" + if (errors > 0) "：${res.getJSONArray("errors").getString(0)}" else ""); return@call }
             val b = addedBatch.batch ?: return@call
-            s.batchIds.add(b.id)
+            if (b.id !in s.batchIds) s.batchIds.add(b.id)
             vm.toast(if (s.provider == "torrent") "✓ 已开始下载：$title，进度在通知栏"
                      else "✓ 已开始下载 ${b.taskIds.size} 个文件，进度在通知栏" + if (errors > 0) "（$errors 个没加进去）" else "")
         }
@@ -635,14 +844,14 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun resume(b: PanBatch) {
-        val list = ids(b, TaskStatus.PAUSED, TaskStatus.FAILED)
-        NetGuard.userResumedPan(list)          // 用户自己点的继续：在移动数据下也照下
-        PanEngine.call("resumeMany", JSONObject().put("ids", JSONArray(list)))
+        // 在移动数据下，自己暂停的先等 Wi-Fi 或询问（和新加的下载一样），已经写着等 Wi-Fi 的才算同意用流量。
+        val list = NetGuard.userResumedPan(ids(b, TaskStatus.PAUSED, TaskStatus.FAILED))
+        if (list.isNotEmpty()) PanEngine.call("resumeMany", JSONObject().put("ids", JSONArray(list)))
         DownloadService.start(app)
     }
 
     fun retryTask(t: PanTask) {
-        NetGuard.userResumedPan(listOf(t.id))
+        if (NetGuard.userResumedPan(listOf(t.id)).isEmpty()) return
         PanEngine.call("resume", JSONObject().put("id", t.id))
         DownloadService.start(app)
     }
@@ -663,29 +872,57 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     // ---------------------------------------------------------------- 账号 / 扫码登录
     /** check：再去问每个登录过的网盘，登录还有没有效（打开设置页时）。以前只看本机存没存，早就失效了也写着「已登录」 */
     fun refreshAccounts(check: Boolean = false) {
+        val seq = ++accountReadSeq
         PanEngine.call("accounts") { r, _ ->
+            if (seq != accountReadSeq) return@call
             val arr = r as? JSONArray ?: return@call
+            checkSeq++
+            checkingAccounts = false
             accounts = List(arr.length()) { PanAccount.from(arr.getJSONObject(it)) }
-            if (check) accounts.filter { it.loggedIn }.forEach { checkAccount(it.provider) }
+            if (check) checkAccounts(force = false)
         }
     }
 
-    /** 10 分钟内问过的引擎不再问，直接给结果（上次说失效了的，隔半分钟就再问） */
-    private fun checkAccount(provider: String) {
-        PanEngine.call("refreshAccount", JSONObject().put("provider", provider)) { r, e ->
-            val got = (r as? JSONObject)?.takeIf { e.isEmpty() }?.let { PanAccount.from(it) }
-            val was = accounts.firstOrNull { it.provider == provider && it.loggedIn }
-            // 问的时候退出了登录：不能又写成登录着
-            accounts = accounts.map { if (it.provider != provider || !it.loggedIn) it else got ?: it.copy(offline = true) }
-            if (got != null && was != null && was.expired != got.expired) recheckShares(provider)
+    fun recheckAccounts() {
+        if (!checkingAccounts) checkAccounts(force = true)
+    }
+
+    /** 打开设置沿用引擎缓存，点「重新检查网盘登录」才强制再问。 */
+    private fun checkAccounts(force: Boolean) {
+        val seq = ++checkSeq
+        val saved = accounts.filter { it.loggedIn && it.provider in PAN_LOGIN_PROVIDERS }
+        var pending = saved.size
+        checkingAccounts = pending > 0
+        for (was in saved) {
+            val provider = was.provider
+            PanEngine.call("refreshAccount", JSONObject().put("provider", provider).put("force", force)) { r, e ->
+                if (seq != checkSeq) return@call // 换过账号，不能让上一次检查的回信覆盖它。
+                checkingAccounts = --pending > 0
+                val got = was.afterCheck((r as? JSONObject)?.takeIf { e.isEmpty() })
+                accounts = accounts.map { if (it === was) got else it }
+                if (was.expired != got.expired) recheckShares(provider)
+            }
         }
     }
 
     /** 登录状态变了：已经打开的分享重新看一下能不能下 */
-    private fun recheckShares(provider: String) = shares.filter { it.provider == provider && it.state == "list" }.forEach { s ->
-        s.stageAgain++
-        PanEngine.call("downloadNote", JSONObject().put("sessionId", s.session)) { r, e ->
-            if (e.isNotEmpty()) open(s) else s.note = (r as? String).orEmpty()
+    private fun recheckShares(provider: String) = shares.filter {
+        it.provider == provider && (it.state == "list" || it.magnetLogin)
+    }.forEach { s ->
+        if (s.cloudMagnet) {
+            open(s)
+            return@forEach
+        }
+        val session = s.session
+        s.stageSeq++
+        PanEngine.call("downloadNote", JSONObject().put("sessionId", session)) { r, e ->
+            if (s.session != session || s !in shares) return@call
+            if (e.isNotEmpty()) open(s) else {
+                s.stageSeq++
+                s.setStage(null)
+                s.note = (r as? String).orEmpty()
+                s.stageAgain++
+            }
         }
     }
 
@@ -694,16 +931,19 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         if (!PanEngine.alive) { vm.toast(PanEngine.error.ifEmpty { "网盘解析组件还没启动好，请稍后再试" }); return }
         val l = PanLogin(provider)
         login = l
-        requestQr(l)
+        if (provider != "xunlei") requestQr(l)
     }
 
     fun requestQr(l: PanLogin) {
+        l.stopRequests()
+        val generation = l.qrGeneration
         l.status = if (l.web) "正在连接 ${l.name}…" else "正在获取二维码…"
         l.expired = false
-        l.image = null
         l.link = ""
         l.link2 = ""
-        PanEngine.call("startQR", JSONObject().put("provider", l.provider)) { r, e ->
+        l.request = PanEngine.call("startQR", JSONObject().put("provider", l.provider)) { r, e ->
+            if (login !== l || generation != l.qrGeneration) return@call
+            l.request = null
             val o = r as? JSONObject
             if (e.isNotEmpty() || o == null) { l.status = (if (l.web) "连不上：" else "获取二维码失败：") + e; l.expired = true; return@call }
             l.qrId = o.optString("id")
@@ -732,9 +972,11 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
 
     /** 查一次扫码结果（登录窗口每 2 秒调一次） */
     fun pollQr(l: PanLogin) {
-        if (l.qrId.isEmpty() || l.expired || login !== l) return
-        PanEngine.call("pollQR", JSONObject().put("provider", l.provider).put("qrId", l.qrId)) { r, e ->
-            if (login !== l) return@call
+        if (l.qrId.isEmpty() || l.expired || l.request != null || login !== l) return
+        val generation = l.qrGeneration
+        l.request = PanEngine.call("pollQR", JSONObject().put("provider", l.provider).put("qrId", l.qrId)) { r, e ->
+            if (login !== l || generation != l.qrGeneration) return@call
+            l.request = null
             val o = r as? JSONObject
             if (e.isNotEmpty() || o == null) { l.status = "查询失败：$e"; return@call }
             when (o.optString("state")) {
@@ -752,8 +994,20 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
     }
 
     fun loginToken(provider: String, token: String) {
-        PanEngine.call("loginToken", JSONObject().put("provider", provider).put("token", token.trim())) { r, e ->
-            if (e.isNotEmpty()) vm.toast("登录失败：$e") else loggedIn(provider, r as? JSONObject)
+        val pending = login?.takeIf { it.provider == provider && !it.verifying } ?: return
+        pending.stopRequests()
+        pending.verifying = true
+        pending.expired = false
+        pending.status = "正在验证登录…"
+        val generation = pending.qrGeneration
+        pending.request = PanEngine.call("loginToken", JSONObject().put("provider", provider).put("token", token.trim())) { r, e ->
+            if (login !== pending || generation != pending.qrGeneration) { refreshAccounts(); return@call }
+            pending.request = null
+            pending.verifying = false
+            if (e.isNotEmpty()) {
+                vm.toast("登录失败：$e")
+                if (provider != "xunlei") requestQr(pending)
+            } else loggedIn(provider, r as? JSONObject)
         }
     }
 
@@ -765,15 +1019,21 @@ class PanModel(private val vm: MainViewModel, private val app: Application) {
         refreshAccounts()
         recheckShares(provider)
         // 之前因为没登录、登录失效而失败的：登录好了接着下，不用一个个点重试。不是用户自己点的继续：正在用流量的话，流量保护照样先拦下来问
-        val again = PanEngine.tasks.values.filter { it.provider == provider && it.status == TaskStatus.FAILED && it.needLogin }.map { it.id }
-        if (again.isNotEmpty()) {
-            PanEngine.call("resumeMany", JSONObject().put("ids", JSONArray(again)))
+        val loginId = acc?.optString("loginId")?.takeIf { it.isNotEmpty() } ?: return
+        NetGuard.afterLogin(provider, PanEngine.tasks.values, pause = { ids ->
+            NetGuard.holdAfterLogin(provider, loginId, ids)
+        }) { again ->
+            PanEngine.call("resumeMany", JSONObject().put("ids", JSONArray(again)).put("provider", provider).put("loginId", loginId))
             runCatching { DownloadService.start(app) }      // 人还在网盘 App 里扫码时，安卓 12 起可能不让从后台启动
         }
     }
 
     fun logout(provider: String) {
-        PanEngine.call("logout", JSONObject().put("provider", provider)) { _, _ -> refreshAccounts() }
+        NetGuard.loggedOut(provider)
+        PanEngine.call("logout", JSONObject().put("provider", provider)) { _, error ->
+            if (error.isNotEmpty()) vm.toast("退出登录失败：$error")
+            refreshAccounts()
+        }
     }
 
     // ---------------------------------------------------------------- 验证码

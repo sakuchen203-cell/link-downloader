@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"pandl/internal/share"
 )
 
 // 每个文件读一次。能认出的记录照常用，坏的部分随整个原件另存；备份失败时不能让空表覆盖原件。
@@ -73,7 +75,9 @@ func (m *Manager) loadTasks(obj map[string]json.RawMessage) bool {
 					ok = false
 					continue
 				}
-				m.cleanups = append(m.cleanups, c)
+				if c.Retained == 0 { // 以前累计的保留记录：当时已经提醒过，再留着每次启动都要提醒
+					m.cleanups = append(m.cleanups, c)
+				}
 				continue
 			}
 			t := new(Task)
@@ -83,6 +87,7 @@ func (m *Manager) loadTasks(obj map[string]json.RawMessage) bool {
 			}
 			switch t.Status {
 			case StatusRunning:
+				t.Recheck = t.FilePath != "" && t.Provider != share.Torrent
 				t.Crashes++
 				t.Status = StatusQueued
 				if t.Crashes >= 2 {

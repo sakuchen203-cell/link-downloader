@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 from dataclasses import asdict, dataclass, field, fields
 
 from . import secure_store, fsutil
@@ -12,7 +13,16 @@ from . import secure_store, fsutil
 _PRIVATE = ('proxy', 'yt_api_key')
 
 
+# 各次写入虽然用独立临时文件，Windows 上并发替换同一目标仍可能互相拒绝。
+_settings_lock = threading.Lock()
+
+
 def _write_settings(data, locked=()):
+    with _settings_lock:
+        _store_settings(data, locked)
+
+
+def _store_settings(data, locked):
     for key in _PRIVATE:
         value = data.get(key)
         slot = 'encrypted_' + key
@@ -83,7 +93,8 @@ def data_root():
     """用户数据目录 %APPDATA%\\VideoDownloader：设置、下载历史、未完成的任务、网站登录信息、头像、日志、内核更新。
     装在 Program Files 里也能写；卸载 / 升级软件不会丢。B站登录和网盘账号本来就在这里。"""
     if sys.platform == 'darwin':        # Mac：~/Library/Application Support/VideoDownloader
-        return os.path.join(os.path.expanduser('~'), 'Library', 'Application Support', 'VideoDownloader')
+        # APPDATA 在 Mac 上平时没有，只有自动测试会设，用来换到临时文件夹
+        return os.path.join(os.environ.get('APPDATA') or os.path.join(os.path.expanduser('~'), 'Library', 'Application Support'), 'VideoDownloader')
     return os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'VideoDownloader')
 
 
@@ -259,11 +270,12 @@ class Settings:
     auto_core_update: bool = True   # 有新内核时在后台直接下载，重启后生效
     core_channel: str = 'stable'    # 内核更新通道：stable 稳定版 / nightly 预览版
     show_hdr: bool = True           # 解析结果里列出 HDR / 杜比视界版本
-    douyin_live: bool = True        # 抖音图文：在后台用浏览器打开帖子，找出实况图的动态部分（见 webpage.py）
+    douyin_live: bool = True        # 抖音：分享页不给的，在后台用浏览器打开作品的网页看。更高的清晰度（douyin_detail.py）、实况图的动态部分
     cloud_upload: bool = False      # 输入框下的「云盘」开关：下载完同时上传到谷歌云盘
     cloud_keep_local: bool = True   # 上传完保留本地文件（关掉则移到回收站）
     check_app_update: bool = True   # 启动时检查软件新版本（GitHub 发布页）
     skip_app_version: str = ''      # 用户选了「跳过这个版本」的版本号
+    ai_login: bool = False          # AI 助手解析时用软件里登录的网站（link_agent/desktop.py 直接读设置文件里的这一项）
     save_subs: bool = True        # 字幕（B站 CC / YouTube 等）
     sub_langs: str = 'zh_orig'
     embed_subs: bool = False      # 把字幕放进视频文件里（播放器的字幕菜单里开关），不另存 .srt
@@ -351,14 +363,32 @@ class Settings:
                 self._locked.discard(key)
 
 
+def exe_name(name):
+    """可执行文件名：Windows 带 .exe，其他系统不带。"""
+    return name + ('.exe' if os.name == 'nt' else '')
+
+
+def bundled_ffmpeg_dir():
+    """安装版用该版本自己的工具。根目录里的旧版可能在后台被清理，不能拿来代替。"""
+    base = os.path.normpath(getattr(sys, '_MEIPASS', ROOT))
+    if os.path.basename(base) == '_internal':  # 免安装版
+        base = ROOT
+    return os.path.join(base, 'ffmpeg')
+
+
 def ffmpeg_dir():
-    name = 'ffmpeg' if sys.platform == 'darwin' else 'ffmpeg.exe'
-    for d in (os.path.join(ROOT, 'ffmpeg'), os.path.join(getattr(sys, '_MEIPASS', ROOT), 'ffmpeg')):
-        if os.path.isfile(os.path.join(d, name)):
-            return d
+    d = bundled_ffmpeg_dir()
+    if os.path.isfile(os.path.join(d, exe_name('ffmpeg'))):
+        return d
     if sys.platform == 'darwin':        # Mac：用 Homebrew 装的 ffmpeg（brew install ffmpeg）
         import shutil
         found = shutil.which('ffmpeg')
         if found and os.path.isfile(os.path.join(os.path.dirname(found), 'ffprobe')):
             return os.path.dirname(found)
     return None
+
+
+def ffmpeg_executable(name='ffmpeg'):
+    """打包版始终指定本版程序的绝对路径。只有源码运行时才允许用系统安装的工具。"""
+    folder = bundled_ffmpeg_dir() if getattr(sys, '_MEIPASS', None) and sys.platform != 'darwin' else ffmpeg_dir()
+    return os.path.join(folder or '', exe_name(name))

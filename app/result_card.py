@@ -1,4 +1,5 @@
 """解析结果卡片、行状态与弹幕提示。"""
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QVBoxLayout
 from . import core
 from .ui import Card, Spark
@@ -53,6 +54,8 @@ class ResultRow:
         self.pick = None             # 图文帖：只下其中几张（第几张的元组）；None = 全部
         self.auto_download = False   # 从选集加入：解析完自动下载
         self.from_collection = False
+        self.private_pick = False    # 从 Pixiv 私密收藏加入，不记录解析历史，不缓存封面到磁盘
+        self.private_account = ''    # 勾选时核实的账号，解析完成后再比对
         self.playlet = None          # 短剧选集时取得的作品编号和分集标题
         self.collection = None       # 列表卡片（state='list'：B站 主页 / 收藏夹 / 播放列表）：选集窗口的内容
 
@@ -73,6 +76,15 @@ class ResultCard(Card):
         self.tasks = QVBoxLayout()
         self.tasks.setSpacing(10)
         self.v.addLayout(self.tasks)
+
+    def event(self, e):
+        result = super().event(e)
+        if e.type() in (QEvent.Resize, QEvent.LayoutRequest) and self.body is not None:
+            # 滚动区按单行高度分配空间，标签、错误说明或按钮换行后要按实际宽度重新留足高度。
+            height = max(0, self.v.totalHeightForWidth(self.width()))
+            if self.minimumHeight() != height:
+                self.setMinimumHeight(height)
+        return result
 
     def set_body(self, w):
         if self.body is not None:

@@ -37,9 +37,12 @@ internal class LoginModel(private val vm: MainViewModel) {
 
     /** 带着保存的登录信息问一下每个网站认不认：只看「保存过」的话，早就失效了也看不出来。force：10 分钟内问过的也再问一次 */
     fun checkLogins(force: Boolean = false) {
-        if (checkingLogins) return
+        loginStates.clear()
+        if (checkingLogins) {
+            if (force) checkAfterSave = true
+            return
+        }
         checkingLogins = true
-        if (force) loginStates.clear()
         vm.viewModelScope.launch(Dispatchers.IO) {
             if (!vm.awaitReady { checkingLogins = false }) return@launch
             val r = runCatching { PyBridge.loginsCheck(force) }
@@ -48,10 +51,11 @@ internal class LoginModel(private val vm: MainViewModel) {
                 if (checkAfterSave) {
                     checkAfterSave = false
                     checkingLogins = false
-                    checkLogins()
+                    checkLogins(force = true)
                     return@withContext
                 }
                 r?.keys()?.forEach { k -> r.getJSONObject(k).let { loginStates[k] = LoginState(it.optString("state"), it.optString("text")) } }
+                if (loginStates[PIXIV.key]?.state == "bad") vm.clearPixivResults()
                 checkingLogins = false
             }
         }
@@ -111,6 +115,7 @@ internal class LoginModel(private val vm: MainViewModel) {
                 }
                 cookieSites = parseCookies(r)
                 val names = r.optJSONArray("imported")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
+                if (PIXIV.name in names || PIXIV.key in names) vm.clearPixivResults()
                 retryAfterLogin("已导入 ${if (names.size > 3) "${names.size} 个网站" else names.joinToString("、")} 的登录信息")
                 checkLogins(force = true)
             }
@@ -122,6 +127,7 @@ internal class LoginModel(private val vm: MainViewModel) {
             val r = runCatching { PyBridge.cookiesClear(site.site) }.getOrNull()
             withContext(Dispatchers.Main) {
                 r?.let { cookieSites = parseCookies(it) }
+                if (site.site == PIXIV.key) vm.clearPixivResults()
                 // App 里网页登录留下的登录状态也清掉（下次登录从头来）
                 CookieManager.getInstance().removeAllCookies(null)
                 CookieManager.getInstance().flush()
@@ -131,12 +137,11 @@ internal class LoginModel(private val vm: MainViewModel) {
     }
 
     /** 在 App 里网页登录好了。said：登录成功没有（SiteLoginActivity 问过网站了） */
-    fun onSiteLoggedIn(said: String) {
+    fun onSiteLoggedIn(said: String, site: String) {
+        if (site == PIXIV.key) vm.clearPixivResults()
         refreshCookies()
         loginStates.clear()
-        if (showCookieManager) {
-            if (checkingLogins) checkAfterSave = true else checkLogins()
-        }
+        if (checkingLogins) checkAfterSave = true else if (showCookieManager) checkLogins()
         retryAfterLogin(said)
     }
 

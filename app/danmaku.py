@@ -3,12 +3,14 @@
 生成的 .ass 与视频同名放在一起，PotPlayer、MPC-HC、VLC、mpv 等播放器会自动加载，离线观看也有弹幕。
 """
 import re
+import sys
 import xml.etree.ElementTree as ET
 
 SCROLL_SECONDS = 8.0      # 滚动弹幕从右到左用时
 FIXED_SECONDS = 4.0       # 顶部/底部弹幕停留时间
 AREA = 75                 # 弹幕显示范围：画面高度的百分之几。默认 3/4，留出下面的字幕区域（设置里可以改）
 OPACITY = 0.82
+DEFAULT_FONT = 'PingFang SC' if sys.platform == 'darwin' else 'Microsoft YaHei'
 
 
 def _ass_time(t):
@@ -53,14 +55,9 @@ def parse_xml(data):
     return items
 
 
-def _default_font():
-    import sys
-    return 'PingFang SC' if sys.platform == 'darwin' else 'Microsoft YaHei'
-
-
 def to_ass(items, width=1920, height=1080, font=None, base_size=None, area=AREA):
-    font = font or _default_font()
     width, height = int(width or 1920), int(height or 1080)
+    font = DEFAULT_FONT if font is None else font
     base = base_size or _base_size(width, height)
     alpha = f'{round((1 - OPACITY) * 255):02X}'
     header = f"""[Script Info]
@@ -210,9 +207,10 @@ def canvas_size(width, height):
 # 把弹幕按 60/120 帧直接画进视频，任何播放器里都和网页版一样顺滑。
 
 import os            # noqa: E402
-import sys           # noqa: E402
 import shutil        # noqa: E402
 import subprocess    # noqa: E402
+
+from .config import exe_name  # noqa: E402
 
 _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 # 生成弹幕版要把整个视频重新编码一遍，会把 CPU 占满：ffmpeg 用「低于正常」的优先级跑，
@@ -255,22 +253,23 @@ def _has_cover(ffprobe, video):
         return False
 
 
-def burn(ffmpeg, video, ass_file, out_path, fps=60, duration=None, on_progress=None, should_stop=None):
-    """把 ASS 弹幕按 fps 帧率画进视频；被取消时抛 InterruptedError。"""
+def burn(ffmpeg, video, ass_file, out_path, fps=60, duration=None, on_progress=None, should_stop=None, *, original=None):
+    """把 ASS 弹幕按 fps 帧率画进视频。只允许覆盖签名和 original 相符的旧成品。取消时抛 InterruptedError。"""
     from .render_files import RenderFiles
     work = _work_dir(out_path)
-    files = RenderFiles(work, out_path)
+    files = RenderFiles(work, out_path, original)
     try:
         # ass 滤镜对路径里的盘符冒号、方括号等很敏感：复制成简单文件名，并在临时目录里运行
         shutil.copyfile(ass_file, files.reserve('dm.ass'))
         tmp_out = files.reserve('out.mp4')
-        has_cover = _has_cover(os.path.join(os.path.dirname(ffmpeg), ('ffprobe' if sys.platform == 'darwin' else 'ffprobe.exe')), os.path.abspath(video))
+        ffprobe = os.path.join(os.path.dirname(ffmpeg), exe_name('ffprobe'))
+        has_cover = _has_cover(ffprobe, os.path.abspath(video))
         # 弹幕只画到主画面上；原视频里嵌的封面（attached_pic）原样带过去，资源管理器里照样显示封面
         maps = ['-map', '0:v:0', '-map', '0:a?'] + (
             ['-map', '0:v:1', '-c:v:1', 'copy', '-disposition:v:1', 'attached_pic'] if has_cover else [])
         cmd = [ffmpeg, '-hide_banner', '-v', 'error', '-y', '-i', os.path.abspath(video), *maps,
                '-filter:v:0', f'fps={fps},ass=dm.ass',
-               *_encoder_args(os.path.join(os.path.dirname(ffmpeg), ('ffprobe' if sys.platform == 'darwin' else 'ffprobe.exe')), os.path.abspath(video), fps),
+               *_encoder_args(ffprobe, os.path.abspath(video), fps),
                '-c:a', 'copy', '-movflags', '+faststart']
         from .ffmpeg_runner import run_ffmpeg
         run_ffmpeg(cmd, cwd=work, should_stop=should_stop, render_path=tmp_out, duration=duration,

@@ -9,12 +9,23 @@ import json
 
 def core_info():
     from app import core_update as cu
+    # 设置页可能比预加载先查询。与解析器共用首次导入的锁，等自检和必要的回退完成再报告。
+    if bridge._core_override:
+        bridge._core.yt()
+    active = cu.override_active()
+    warning = ''
+    if not active:
+        if bridge._core_override:
+            warning = '更新的解析内核未通过自检，已自动回到内置版。可以重新检查更新。'
+        elif bridge._core_override_error[0]:
+            warning = '更新的解析内核未能启用，已使用内置版。可以重新检查更新。'
     return json.dumps({
         'version': cu.current_version(block=False),
         'bundled': cu.bundled_version() or '',
-        'downloaded': cu.override_version() or '',      # 已下载的新内核（可能还没生效，要重启 App）
-        'active': bool(bridge._core_override),                  # 这次启动用的是在线更新的版本
-        'error': bridge._core_override_error[0],
+        # 坏包可能因占用仍在原目录，不能把它当成下次重启可用的新版本。
+        'downloaded': (cu.override_version() if active else cu.pending_version()) or '',
+        'active': active,
+        'error': warning,
     })
 
 
@@ -82,6 +93,8 @@ def app_download(rel, folder, callback, mirror=True):
         return json.dumps({'error': '已取消', 'cancelled': True}, ensure_ascii=False)
     except app_update.BadPackage as e:
         return json.dumps({'error': str(e), 'bad': True}, ensure_ascii=False)
+    except fastdl.Starved:              # 原来那句是给视频用的，叫人换清晰度
+        return json.dumps({'error': '一直收不到剩下的数据（网太慢，或者服务器不给）。过一会儿点「重试」会接着下，或者用浏览器下载'}, ensure_ascii=False)
     except fastdl.DownloadFailed as e:
         page = str(e) == fastdl.PAGE_TEXT
         return json.dumps({'error': '收到的是一个网页，不是安装包。公共 Wi-Fi 要先在浏览器里登录，登录好再点「重试」' if page else str(e)}, ensure_ascii=False)

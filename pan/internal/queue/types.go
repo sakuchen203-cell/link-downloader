@@ -42,18 +42,26 @@ type Finisher interface {
 	Finish(ctx context.Context, source json.RawMessage) error
 }
 
-// Sweeper 由需要定期清理的平台实现：启动时调用，删除没有任何任务引用的残留临时文件。
-// referenced 是该平台所有现存任务的平台信息。
+// Sweeper 在启动时调用。referenced 是本机任务和未完成清理的保护名单，不能据此认领其他文件。
 type Sweeper interface {
 	Sweep(ctx context.Context, referenced []json.RawMessage) error
 }
 
 // Cleanup 是一条还没完成的善后工作（失败后会定期重试）。
 type Cleanup struct {
-	Provider string          `json:"provider"`
-	Source   json.RawMessage `json:"source"`
-	Tries    int             `json:"tries"`
-	LastErr  string          `json:"lastErr,omitempty"`
+	Provider   string          `json:"provider"`
+	Source     json.RawMessage `json:"source"`
+	Tries      int             `json:"tries"`
+	LastErr    string          `json:"lastErr,omitempty"`
+	RetryAfter int64           `json:"retryAfter,omitempty"` // 多次失败后降低定时重试频率
+	Retained   int             `json:"retained,omitempty"`   // 只用来认出 2.9.8 预览版以前累计的保留记录，读到就丢掉
+}
+
+// CleanupWarning 报告本批新增的情况，只在发生时说一次，不存盘。界面无需知道账号、文件名或转存回执。
+type CleanupWarning struct {
+	Provider string `json:"provider"`
+	Pending  int    `json:"pending"`  // 这次没清理成，以后自动再试
+	Retained int    `json:"retained"` // 留在用户网盘里的副本，软件不会去删
 }
 
 // EventSink 接收队列事件（由外壳转发给界面）。实现必须很快返回，且不能回调 Manager。
@@ -66,11 +74,21 @@ type EventSink interface {
 // Task 是保存到磁盘的任务数据。
 type Task struct {
 	waitSince time.Time
-	Crashes   int          `json:"crashes,omitempty"` // 只有上次异常退出时仍在跑的任务计数
-	Tracking  bool         `json:"tracking,omitempty"`
-	Outputs   []OutputFile `json:"outputs,omitempty"`
-	Root      string       `json:"root,omitempty"`
-	Parents   []OutputFile `json:"parents,omitempty"`
+	waitPhase string // 暂时让出名额的批次。重启后重新查询，不持久化网页状态。
+	BatchID   string `json:"batchId,omitempty"`
+	BatchSize int    `json:"batchSize,omitempty"`
+	BatchKey  string `json:"batchKey,omitempty"` // 来源、账号和整批选择的摘要，仅用于本地防重
+	Crashes   int    `json:"crashes,omitempty"`  // 只有上次异常退出时仍在跑的任务计数
+	Recheck   bool   `json:"recheck,omitempty"`  // 异常退出后首次打开普通文件前核实进度，手动继续也保留
+	Notice    string `json:"notice,omitempty"`
+	Tracking  bool   `json:"tracking,omitempty"`
+	BTPart    bool   `json:"btPart,omitempty"` // 单文件种子仍在 .pandl.part，尚未转为 .pandl
+	// 多文件种子接手过 2.9.0 及更早版本留下的 <文件>.part。只有这类任务的目录里
+	// 才可能有旧版给没勾选的文件写出的残留，收尾时按种子文件清单清掉。
+	LegacyBT bool         `json:"legacyBT,omitempty"`
+	Outputs  []OutputFile `json:"outputs,omitempty"`
+	Root     string       `json:"root,omitempty"`
+	Parents  []OutputFile `json:"parents,omitempty"`
 
 	ID           string          `json:"id"`
 	Provider     string          `json:"provider"`
@@ -92,6 +110,7 @@ type Task struct {
 	RetryAt      int64           `json:"retryAt,omitempty"`
 	CreatedAt    int64           `json:"createdAt"`
 	FinishedAt   int64           `json:"finishedAt,omitempty"`
+	Due          int64           `json:"due,omitempty"` // 来源大概什么时候会消失（毫秒时间戳），0 表示不会。快消失的先下
 	State        engine.State    `json:"state"`
 	Cleaned      bool            `json:"cleaned,omitempty"`  // 善后（如删除临时转存的文件）已做或已交给待清理清单
 	Verified     string          `json:"verified,omitempty"` // 下载后校验通过时的校验方式（如 “MD5”），空表示平台没有提供校验信息
@@ -99,6 +118,9 @@ type Task struct {
 
 // TaskView 是给界面显示的任务信息。
 type TaskView struct {
+	BatchID    string       `json:"batchId,omitempty"`
+	BatchSize  int          `json:"batchSize,omitempty"`
+	Notice     string       `json:"notice,omitempty"`
 	Outputs    []OutputFile `json:"outputs,omitempty"`
 	ID         string       `json:"id"`
 	Provider   string       `json:"provider"`
@@ -151,4 +173,5 @@ type AddRequest struct {
 	Size      int64           // 已知的文件大小，未知传 -1
 	Conns     int             // 连接数，0 表示用默认设置
 	Files     int             // 任务里的文件数（BT 种子把勾选的文件合成一个任务），0 表示一个文件
+	Due       int64           // 见 Task.Due
 }
