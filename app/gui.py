@@ -115,6 +115,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self._tour: QWidget
         self._gallery_picker: QWidget
         self.tray: QSystemTrayIcon | None
+        self.hub = None                         # Mac：Saku Tools 的总菜单，见 _setup_hub
         self._tray_tip: str
         self.log_view: QPlainTextEdit
 
@@ -1038,6 +1039,27 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             lambda reason: self._show_from_tray() if reason == QSystemTrayIcon.Trigger else None)
         self.tray.messageClicked.connect(self._show_from_tray)
         self.tray.show()
+        if sys.platform == 'darwin':
+            self._setup_hub()
+
+    def _setup_hub(self):
+        """Mac：Saku Tools 在运行时，菜单栏图标并进它的总菜单（见 app/saku_hub.py）"""
+        from . import saku_hub
+        # 用 singleShot：先从系统回调里返回，再弹窗口、解析或退出
+        later = lambda fn: lambda: QTimer.singleShot(0, fn)     # noqa: E731
+        try:
+            self.hub = saku_hub.HubLink(
+                lambda: [('显示主窗口', 'macwindow', later(self._show_from_tray)),
+                         ('解析剪贴板里的链接', 'link', later(self._hotkey_parse)), None,
+                         ('退出 ' + APP_NAME, 'power', later(self._quit))],
+                lambda: self.tray.setVisible(not self.hub.managed and not getattr(self, '_shutting_down', False)),
+                later(self._quit))
+        except Exception:  # noqa: BLE001 - 接不上就照旧用自己的图标
+            log.exception('接入 Saku Tools 失败')
+            return
+        self._hub_timer = QTimer(self, interval=3000)
+        self._hub_timer.timeout.connect(self.hub.check)
+        self._hub_timer.start()
 
     def _ai_tick(self, asked):
         """asked：AI 工具请软件接手下载"""

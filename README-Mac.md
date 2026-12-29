@@ -30,6 +30,7 @@ brew install uv ffmpeg go
 - 上游的离线测试有 5 条写死了 Windows 的字体、taskkill 等，在 Mac 上会失败，属正常。
 - Telegram：自己编译的版本没有内置 API 凭据，要到 https://my.telegram.org/apps 申请 `api_id` / `api_hash`，在 Telegram 登录窗口的「API 凭据」里填。
 
+- **Saku Tools 总菜单**：Saku Tools 在运行时，菜单栏图标收起，菜单和下载通知并进它那里；它退出后图标自动回来。没装它时不受影响。见 `app/saku_hub.py`。
 - **不占程序坞**：只在菜单栏有图标。关窗口是收到后台继续下载，点菜单栏图标或再打开一次 App 就回来；没有最小化按钮。真正退出在菜单栏图标的菜单里选「退出」。
 
 ## 「分析用」文件夹自动清理

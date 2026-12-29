@@ -240,5 +240,7 @@ class UpdateMixin:
         self._quit()
 
     def _tray_message(self, title, text, icon=QSystemTrayIcon.Information):
-        if self.tray:
+        if self.hub and self.hub.managed:       # Mac：图标收起时 Qt 发不出通知，请总菜单代发
+            self.hub.send('notify', title=title, body=text)
+        elif self.tray:
             self.tray.showMessage(title, text, icon, 5000)
